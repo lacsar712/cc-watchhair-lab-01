@@ -79,6 +79,24 @@ window.WH = {
     if (data.token) this.setToken(data.token);
     return data;
   },
+  badgeFormal(row) {
+    // 拓印与指纹齐、状态正式才亮正式徽；缺证残入台不亮。
+    return row && row.status === "正式" && row.case_mark && row.fingerprint
+      ? '<span class="chip ok">正式</span>'
+      : '<span class="chip warn">未立正式</span>';
+  },
+  renderIntents(el, intents) {
+    if (!el) return;
+    if (!intents || !intents.length) {
+      el.innerHTML = '<span class="chip ok">无开放残入台</span>';
+      return;
+    }
+    el.innerHTML =
+      '<p class="muted">开放残入台（只读凭证层，正式侧零写入）共 ' + intents.length + ' 条</p>' +
+      "<table><thead><tr><th>move_no</th><th>拒因</th><th>state</th></tr></thead><tbody>" +
+      intents.map(i => "<tr><td>" + (i.move_no ?? "") + "</td><td>" + (i.reject_reason ?? "") +
+        "</td><td>" + (i.state ?? "") + "</td></tr>").join("") + "</tbody></table>";
+  },
   renderTable(el, rows, prefer) {
     if (!el) return;
     if (!rows || !rows.length) { el.innerHTML = "<p class=\"muted\">暂无数据</p>"; return; }

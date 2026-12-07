@@ -1,10 +1,29 @@
 # -*- coding: utf-8 -*-
-"""钟表游丝校准台 · 游丝选配（切向/粗磨/克拉/品位证/回测批/风控尺 禁同骨）。"""
+"""钟表游丝校准台 · 游丝选配（切向/粗磨/克拉/品位证/回测批/风控尺 禁同骨）。
+
+门闩（本题钉死）：
+- 选配只认正式入台且拓印、指纹双齐的号牌；movement_in 主行不构成入台痕。
+- 残入台（movement_intent 开放凭证）与未入台号牌一律拒，禁止把残入台刷成可选配。
+"""
 from __future__ import annotations
 
 from typing import Any
 
 from db import audit, connect, now_iso
+
+
+def _formal_intake(conn, move_no: str) -> dict[str, Any] | None:
+    """已拓印集合：主行 + 壳号拓印 + 照片指纹三表齐套才算正式入台。"""
+    return conn.execute(
+        """
+        SELECT m.move_no, c.case_mark, p.fingerprint
+        FROM movement_in m
+        JOIN case_engraving c ON c.move_no = m.move_no
+        JOIN movement_photo p ON p.move_no = m.move_no
+        WHERE m.move_no=?
+        """,
+        (move_no,),
+    ).fetchone()
 
 
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
@@ -33,6 +52,19 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
     if data.get("status") in (None, ""):
         raise ValueError("status不能为空")
 
+    move_no = str(data["move_no"]).strip()
+    with connect() as conn:
+        # 游丝选配读入台空则拒：只放已拓印、已留指纹的正式入台。
+        intake = _formal_intake(conn, move_no)
+        if intake is None:
+            open_intent = conn.execute(
+                "SELECT id FROM movement_intent WHERE move_no=? AND state='open'",
+                (move_no,),
+            ).fetchone()
+            if open_intent:
+                raise ValueError(f"号牌 {move_no} 仍是缺证残入台，拓印/指纹未齐，不可选配")
+            raise ValueError(f"号牌 {move_no} 无正式入台痕（主行+拓印+指纹未齐），不可选配")
+
     data["created_at"] = now_iso()
     data["updated_at"] = now_iso()
     data["actor"] = actor or data.get("actor") or "system"
@@ -46,7 +78,7 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
         )
         conn.commit()
         item_id = int(cur.lastrowid)
-    audit("hairspring_pick", item_id, "create", "游丝选配写入", actor)
+    audit("hairspring_pick", item_id, "create", "游丝选配写入（已核验正式入台）", actor)
     item = get_item(item_id)
     if not item:
         raise ValueError("写入后读取失败")
@@ -97,161 +129,6 @@ def page_bundle() -> dict[str, Any]:
         "title": "游丝选配",
         "table": "hairspring_pick",
         "summary": summarize(),
-        "note": "游丝选配写口只服务本工序；下游可读须走 hair_gate 联读。",
+        "note": "选配只放拓印/指纹双齐的正式入台号牌；残入台沉凭证层，不可选配。",
         "key_field": "hair_no",
     }
-
-
-def watchhair_check_01() -> str:
-    """值班核对 1：游丝选配与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '游丝选配|核对1|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_02() -> str:
-    """值班核对 2：游丝选配与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '游丝选配|核对2|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_03() -> str:
-    """值班核对 3：游丝选配与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '游丝选配|核对3|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_04() -> str:
-    """值班核对 4：游丝选配与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '游丝选配|核对4|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_05() -> str:
-    """值班核对 5：游丝选配与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '游丝选配|核对5|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_06() -> str:
-    """值班核对 6：游丝选配与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '游丝选配|核对6|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_07() -> str:
-    """值班核对 7：游丝选配与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '游丝选配|核对7|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_08() -> str:
-    """值班核对 8：游丝选配与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '游丝选配|核对8|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_09() -> str:
-    """值班核对 9：游丝选配与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '游丝选配|核对9|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_10() -> str:
-    """值班核对 10：游丝选配与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '游丝选配|核对10|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_11() -> str:
-    """值班核对 11：游丝选配与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '游丝选配|核对11|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_12() -> str:
-    """值班核对 12：游丝选配与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '游丝选配|核对12|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_13() -> str:
-    """值班核对 13：游丝选配与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '游丝选配|核对13|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_14() -> str:
-    """值班核对 14：游丝选配与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '游丝选配|核对14|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_15() -> str:
-    """值班核对 15：游丝选配与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '游丝选配|核对15|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_16() -> str:
-    """值班核对 16：游丝选配与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '游丝选配|核对16|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_17() -> str:
-    """值班核对 17：游丝选配与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '游丝选配|核对17|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_18() -> str:
-    """值班核对 18：游丝选配与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '游丝选配|核对18|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_19() -> str:
-    """值班核对 19：游丝选配与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '游丝选配|核对19|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_20() -> str:
-    """值班核对 20：游丝选配与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '游丝选配|核对20|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_21() -> str:
-    """值班核对 21：游丝选配与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '游丝选配|核对21|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_22() -> str:
-    """值班核对 22：游丝选配与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '游丝选配|核对22|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_23() -> str:
-    """值班核对 23：游丝选配与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '游丝选配|核对23|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_24() -> str:
-    """值班核对 24：游丝选配与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '游丝选配|核对24|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_25() -> str:
-    """值班核对 25：游丝选配与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '游丝选配|核对25|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-
-def watchhair_bundle() -> list[str]:
-    return [fn() for fn in [watchhair_check_01, watchhair_check_02, watchhair_check_03, watchhair_check_04, watchhair_check_05, watchhair_check_06, watchhair_check_07, watchhair_check_08, watchhair_check_09, watchhair_check_10, watchhair_check_11, watchhair_check_12, watchhair_check_13, watchhair_check_14, watchhair_check_15, watchhair_check_16, watchhair_check_17, watchhair_check_18, watchhair_check_19, watchhair_check_20, watchhair_check_21, watchhair_check_22, watchhair_check_23, watchhair_check_24, watchhair_check_25]]

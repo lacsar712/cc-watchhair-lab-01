@@ -13,7 +13,10 @@ def seed_data() -> None:
         n = conn.execute(f"SELECT COUNT(*) AS c FROM {first}").fetchone()["c"]
         if n:
             return
-        conn.execute("INSERT INTO movement_in(move_no, caliber, qty, status, note, actor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ['MOVE-01', 'CALI-01', 11.0, '草稿', 'seed-movements', 'seeder', now_iso(), now_iso()])
+        # 机芯入台主行与壳号拓印、照片指纹同事务三写，禁只落主行冒充已入台。
+        conn.execute("INSERT INTO movement_in(move_no, caliber, qty, status, note, actor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ['MOVE-01', 'CALI-01', 11.0, '正式', 'seed-movements', 'seeder', now_iso(), now_iso()])
+        conn.execute("INSERT INTO case_engraving(move_no, case_mark, actor, created_at, updated_at) VALUES (?, ?, ?, ?, ?)", ['MOVE-01', 'CASE-MOVE-01', 'seeder', now_iso(), now_iso()])
+        conn.execute("INSERT INTO movement_photo(move_no, fingerprint, actor, created_at, updated_at) VALUES (?, ?, ?, ?, ?)", ['MOVE-01', 'FP-MOVE-01', 'seeder', now_iso(), now_iso()])
         conn.execute("INSERT INTO hairspring_pick(hair_no, move_no, spring_code, status, note, actor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ['HAIR-02', 'MOVE-02', 'SPRI-02', '试配', 'seed-hairs', 'seeder', now_iso(), now_iso()])
         conn.execute("INSERT INTO balance_fit(bal_no, hair_no, amp_deg, status, note, actor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ['BAL_-03', 'HAIR-03', 13.0, '待校', 'seed-balances', 'seeder', now_iso(), now_iso()])
         conn.execute("INSERT INTO isochron_test(iso_no, bal_no, delta_s, status, note, actor, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", ['ISO_-04', 'BAL_-04', 14.0, '未测', 'seed-isochrons', 'seeder', now_iso(), now_iso()])

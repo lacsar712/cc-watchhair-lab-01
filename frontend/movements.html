@@ -26,14 +26,19 @@
         <label>move_no<input name="move_no" type="text" required /></label>
         <label>caliber<input name="caliber" type="text" required /></label>
         <label>qty<input name="qty" type="number" required /></label>
-        <label>status<input name="status" type="text" required /></label>
+        <label>壳号拓印 case_mark<input name="case_mark" type="text" required placeholder="缺拓印正式徽不亮" /></label>
+        <label>机芯照片指纹 fingerprint<input name="fingerprint" type="text" required placeholder="缺指纹正式徽不亮" /></label>
         <label>note<input name="note" type="text" /></label>
-        <button type="submit" data-write-only>提交写入</button>
+        <button type="submit" data-write-only>提交入台</button>
       </form>
     </section>
     <section class="card">
       <h2>工序汇总</h2>
       <pre id="summary-box" class="mono"></pre>
+    </section>
+    <section class="card">
+      <div class="card-head"><h2>残入台凭证（只读归档层）</h2><button type="button" id="btn-intents">刷新残入台</button></div>
+      <div id="intent-box" class="muted">加载中…</div>
     </section>
     <section class="card">
       <h2>联读</h2>

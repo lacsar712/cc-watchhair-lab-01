@@ -20,6 +20,41 @@ CREATE TABLE IF NOT EXISTS movement_in(
   created_at TEXT,
   updated_at TEXT
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_movement_in_move_no ON movement_in(move_no);
+-- 壳号拓印附页：与主行同号牌一对一，缺拓印则正式入台不立
+CREATE TABLE IF NOT EXISTS case_engraving(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  move_no TEXT NOT NULL UNIQUE,
+  case_mark TEXT NOT NULL,
+  actor TEXT,
+  created_at TEXT,
+  updated_at TEXT
+);
+-- 机芯照片指纹：与主行同号牌一对一，缺指纹则正式入台不立
+CREATE TABLE IF NOT EXISTS movement_photo(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  move_no TEXT NOT NULL UNIQUE,
+  fingerprint TEXT NOT NULL,
+  actor TEXT,
+  created_at TEXT,
+  updated_at TEXT
+);
+-- 残入台独立凭证层：缺证意图沉此，正式侧零写入；升正后转只读归档
+CREATE TABLE IF NOT EXISTS movement_intent(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  move_no TEXT NOT NULL,
+  caliber TEXT,
+  qty REAL,
+  case_mark TEXT,
+  fingerprint TEXT,
+  reject_reason TEXT,
+  state TEXT NOT NULL,
+  actor TEXT,
+  created_at TEXT,
+  updated_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_movement_intent_open
+  ON movement_intent(move_no) WHERE state='open';
 CREATE TABLE IF NOT EXISTS hairspring_pick(
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   hair_no TEXT NOT NULL,
@@ -116,8 +151,12 @@ def now_iso() -> str:
 
 def connect() -> sqlite3.Connection:
     DATA.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH, timeout=15)
     conn.row_factory = sqlite3.Row
+    # WAL 允许双会话并发读、串行写；busy_timeout 让同号牌争用方排队而不是立即报错
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=8000")
+    conn.execute("PRAGMA foreign_keys=ON")
     return conn
 
 

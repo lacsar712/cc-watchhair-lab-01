@@ -1,56 +1,225 @@
 # -*- coding: utf-8 -*-
-"""钟表游丝校准台 · 机芯入台（切向/粗磨/克拉/品位证/回测批/风控尺 禁同骨）。"""
+"""钟表游丝校准台 · 机芯入台（切向/粗磨/克拉/品位证/回测批/风控尺 禁同骨）。
+
+门闩（本题钉死）：
+- 入台写口必须同事务写主行 movement_in、壳号拓印 case_engraving、照片指纹 movement_photo；
+  缺拓印或缺指纹则正式入台不立，整笔回滚，禁止只落主行冒充已入台。
+- 缺证意图沉独立凭证层 movement_intent（正式侧零写入），补齐升正后凭证转只读归档。
+- 同号牌唯一：进程内写锁 + 库内唯一索引双保险，同号牌双会话双入台只一路。
+"""
 from __future__ import annotations
 
+import sqlite3
+import threading
 from typing import Any
 
 from db import audit, connect, now_iso
 
+FORMAL_STATUS = "正式"
+INTENT_OPEN = "open"
+INTENT_ARCHIVED = "已升正"
+
+# 同进程双会话（线程）串行化入台写口；跨进程由 sqlite 唯一索引兜底。
+_WRITE_LOCK = threading.RLock()
+
+
+def _missing_evidence(data: dict[str, Any]) -> list[str]:
+    reasons: list[str] = []
+    if not str(data.get("case_mark") or "").strip():
+        reasons.append("缺壳号拓印")
+    if not str(data.get("fingerprint") or "").strip():
+        reasons.append("缺机芯照片指纹")
+    return reasons
+
+
+def _record_intent(data: dict[str, Any], reasons: list[str], actor: str) -> None:
+    """缺证意图沉独立凭证层；同号牌只保留一条开放残入台。"""
+    ts = now_iso()
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT id FROM movement_intent WHERE move_no=? AND state=?",
+            (data["move_no"], INTENT_OPEN),
+        ).fetchone()
+        if row:
+            conn.execute(
+                "UPDATE movement_intent SET caliber=?, qty=?, case_mark=?, fingerprint=?, "
+                "reject_reason=?, actor=?, updated_at=? WHERE id=?",
+                (
+                    data.get("caliber"),
+                    data.get("qty"),
+                    str(data.get("case_mark") or "").strip() or None,
+                    str(data.get("fingerprint") or "").strip() or None,
+                    "；".join(reasons),
+                    actor,
+                    ts,
+                    row["id"],
+                ),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO movement_intent(move_no, caliber, qty, case_mark, fingerprint, "
+                "reject_reason, state, actor, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (
+                    data["move_no"],
+                    data.get("caliber"),
+                    data.get("qty"),
+                    str(data.get("case_mark") or "").strip() or None,
+                    str(data.get("fingerprint") or "").strip() or None,
+                    "；".join(reasons),
+                    INTENT_OPEN,
+                    actor,
+                    ts,
+                    ts,
+                ),
+            )
+        conn.commit()
+
 
 def list_items(limit: int = 200) -> list[dict[str, Any]]:
     with connect() as conn:
-        rows = conn.execute("SELECT * FROM movement_in ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        rows = conn.execute(
+            """
+            SELECT m.*, c.case_mark, p.fingerprint
+            FROM movement_in m
+            LEFT JOIN case_engraving c ON c.move_no = m.move_no
+            LEFT JOIN movement_photo p ON p.move_no = m.move_no
+            ORDER BY m.id DESC LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
     return [dict(r) for r in rows]
 
 
 def get_item(item_id: int) -> dict[str, Any] | None:
     with connect() as conn:
-        r = conn.execute("SELECT * FROM movement_in WHERE id=?", (item_id,)).fetchone()
+        r = conn.execute(
+            """
+            SELECT m.*, c.case_mark, p.fingerprint
+            FROM movement_in m
+            LEFT JOIN case_engraving c ON c.move_no = m.move_no
+            LEFT JOIN movement_photo p ON p.move_no = m.move_no
+            WHERE m.id=?
+            """,
+            (item_id,),
+        ).fetchone()
+    return dict(r) if r else None
+
+
+def _get_formal_by_move_no(conn: sqlite3.Connection, move_no: str) -> dict[str, Any] | None:
+    r = conn.execute("SELECT * FROM movement_in WHERE move_no=?", (move_no,)).fetchone()
     return dict(r) if r else None
 
 
 def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
     data = dict(payload or {})
-    data.setdefault("status", '草稿')
     data.setdefault("note", "")
-    data.setdefault("actor", "system")
     if data.get("move_no") in (None, ""):
         raise ValueError("move_no不能为空")
     if data.get("caliber") in (None, ""):
         raise ValueError("caliber不能为空")
     if data.get("qty") in (None, ""):
         raise ValueError("qty不能为空")
-    if data.get("status") in (None, ""):
-        raise ValueError("status不能为空")
     data["qty"] = float(data["qty"])
-    data["created_at"] = now_iso()
-    data["updated_at"] = now_iso()
-    data["actor"] = actor or data.get("actor") or "system"
-    cols = ['move_no', 'caliber', 'qty', 'status', 'note', 'actor', 'created_at', 'updated_at']
-    values = [data.get(c) for c in cols]
-    ph = ", ".join("?" for _ in cols)
-    with connect() as conn:
-        cur = conn.execute(
-            "INSERT INTO movement_in (" + ", ".join(cols) + ") VALUES (" + ph + ")",
-            values,
-        )
-        conn.commit()
-        item_id = int(cur.lastrowid)
-    audit("movement_in", item_id, "create", "机芯入台写入", actor)
+    actor = actor or data.get("actor") or "system"
+    data["move_no"] = str(data["move_no"]).strip()
+    data["case_mark"] = str(data.get("case_mark") or "").strip()
+    data["fingerprint"] = str(data.get("fingerprint") or "").strip()
+
+    reasons = _missing_evidence(data)
+    with _WRITE_LOCK:
+        if reasons:
+            # 双轨分流：正式侧零写入，意图沉独立凭证层，入台详情可读拒因。
+            _record_intent(data, reasons, actor)
+            raise ValueError("入台正式不立：" + "，".join(reasons) + "；缺证意图已沉残入台凭证")
+
+        ts = now_iso()
+        try:
+            with connect() as conn:
+                if _get_formal_by_move_no(conn, data["move_no"]):
+                    raise ValueError(f"同号牌 {data['move_no']} 已入台，禁止双入台")
+                cur = conn.execute(
+                    "INSERT INTO movement_in(move_no, caliber, qty, status, note, actor, "
+                    "created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                    (
+                        data["move_no"],
+                        data["caliber"],
+                        data["qty"],
+                        FORMAL_STATUS,
+                        data.get("note") or "",
+                        actor,
+                        ts,
+                        ts,
+                    ),
+                )
+                item_id = int(cur.lastrowid)
+                # 同事务三写：主行 → 壳号拓印附页 → 机芯照片指纹，任一失败整体回滚。
+                conn.execute(
+                    "INSERT INTO case_engraving(move_no, case_mark, actor, created_at, updated_at) "
+                    "VALUES (?,?,?,?,?)",
+                    (data["move_no"], data["case_mark"], actor, ts, ts),
+                )
+                conn.execute(
+                    "INSERT INTO movement_photo(move_no, fingerprint, actor, created_at, updated_at) "
+                    "VALUES (?,?,?,?,?)",
+                    (data["move_no"], data["fingerprint"], actor, ts, ts),
+                )
+                conn.execute(
+                    "UPDATE movement_intent SET state=?, updated_at=? "
+                    "WHERE move_no=? AND state=?",
+                    (INTENT_ARCHIVED, ts, data["move_no"], INTENT_OPEN),
+                )
+                conn.commit()
+        except sqlite3.IntegrityError as exc:
+            # 跨进程/越锁争用由唯一索引兜底：同号牌双入台只一路。
+            raise ValueError(f"同号牌 {data['move_no']} 已入台，禁止双入台") from exc
+
+    audit("movement_in", item_id, "create", "机芯入台同事务三写（主行+拓印+指纹）", actor)
     item = get_item(item_id)
     if not item:
         raise ValueError("写入后读取失败")
     return item
+
+
+def list_intents(only_open: bool = True, limit: int = 200) -> list[dict[str, Any]]:
+    sql = "SELECT * FROM movement_intent"
+    params: tuple[Any, ...] = ()
+    if only_open:
+        sql += " WHERE state=?"
+        params = (INTENT_OPEN,)
+    sql += " ORDER BY id DESC LIMIT ?"
+    params = params + (limit,)
+    with connect() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [dict(r) for r in rows]
+
+
+def detail(move_no: str) -> dict[str, Any] | None:
+    """入台详情：正式侧三表联查；未立正式则回退残入台凭证，拒因随详情返回。"""
+    with connect() as conn:
+        formal = conn.execute(
+            """
+            SELECT m.*, c.case_mark, p.fingerprint
+            FROM movement_in m
+            LEFT JOIN case_engraving c ON c.move_no = m.move_no
+            LEFT JOIN movement_photo p ON p.move_no = m.move_no
+            WHERE m.move_no=?
+            """,
+            (move_no,),
+        ).fetchone()
+        if formal:
+            out = dict(formal)
+            out["formal"] = 1
+            out["reject_reason"] = None
+            return out
+        intent = conn.execute(
+            "SELECT * FROM movement_intent WHERE move_no=? ORDER BY id DESC LIMIT 1",
+            (move_no,),
+        ).fetchone()
+    if not intent:
+        return None
+    out = dict(intent)
+    out["formal"] = 0
+    return out
 
 
 def update_status(item_id: int, status: str, actor: str) -> dict[str, Any]:
@@ -88,7 +257,13 @@ def summarize() -> dict[str, Any]:
     for r in rows:
         st = str(r.get("status") or "未知")
         by[st] = by.get(st, 0) + 1
-    return {"title": "机芯入台", "total": len(rows), "by_status": by}
+    open_intents = len(list_intents(only_open=True))
+    return {
+        "title": "机芯入台",
+        "total": len(rows),
+        "by_status": by,
+        "open_intents": open_intents,
+    }
 
 
 def page_bundle() -> dict[str, Any]:
@@ -97,161 +272,6 @@ def page_bundle() -> dict[str, Any]:
         "title": "机芯入台",
         "table": "movement_in",
         "summary": summarize(),
-        "note": "机芯入台写口只服务本工序；下游可读须走 hair_gate 联读。",
+        "note": "入台写口同事务三写主行/拓印/指纹；缺证沉残入台凭证，正式侧零写入。",
         "key_field": "move_no",
     }
-
-
-def watchhair_check_01() -> str:
-    """值班核对 1：机芯入台与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '机芯入台|核对1|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_02() -> str:
-    """值班核对 2：机芯入台与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '机芯入台|核对2|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_03() -> str:
-    """值班核对 3：机芯入台与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '机芯入台|核对3|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_04() -> str:
-    """值班核对 4：机芯入台与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '机芯入台|核对4|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_05() -> str:
-    """值班核对 5：机芯入台与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '机芯入台|核对5|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_06() -> str:
-    """值班核对 6：机芯入台与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '机芯入台|核对6|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_07() -> str:
-    """值班核对 7：机芯入台与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '机芯入台|核对7|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_08() -> str:
-    """值班核对 8：机芯入台与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '机芯入台|核对8|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_09() -> str:
-    """值班核对 9：机芯入台与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '机芯入台|核对9|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_10() -> str:
-    """值班核对 10：机芯入台与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '机芯入台|核对10|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_11() -> str:
-    """值班核对 11：机芯入台与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '机芯入台|核对11|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_12() -> str:
-    """值班核对 12：机芯入台与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '机芯入台|核对12|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_13() -> str:
-    """值班核对 13：机芯入台与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '机芯入台|核对13|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_14() -> str:
-    """值班核对 14：机芯入台与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '机芯入台|核对14|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_15() -> str:
-    """值班核对 15：机芯入台与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '机芯入台|核对15|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_16() -> str:
-    """值班核对 16：机芯入台与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '机芯入台|核对16|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_17() -> str:
-    """值班核对 17：机芯入台与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '机芯入台|核对17|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_18() -> str:
-    """值班核对 18：机芯入台与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '机芯入台|核对18|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_19() -> str:
-    """值班核对 19：机芯入台与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '机芯入台|核对19|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_20() -> str:
-    """值班核对 20：机芯入台与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '机芯入台|核对20|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_21() -> str:
-    """值班核对 21：机芯入台与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '机芯入台|核对21|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_22() -> str:
-    """值班核对 22：机芯入台与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '机芯入台|核对22|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_23() -> str:
-    """值班核对 23：机芯入台与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '机芯入台|核对23|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_24() -> str:
-    """值班核对 24：机芯入台与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '机芯入台|核对24|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-def watchhair_check_25() -> str:
-    """值班核对 25：机芯入台与邻工序对照，防止同皮填槽。"""
-    s = summarize()
-    detail = '机芯入台|核对25|key=' + str(s.get('total'))
-    return detail + '|by=' + str(s.get('by_status'))
-
-
-def watchhair_bundle() -> list[str]:
-    return [fn() for fn in [watchhair_check_01, watchhair_check_02, watchhair_check_03, watchhair_check_04, watchhair_check_05, watchhair_check_06, watchhair_check_07, watchhair_check_08, watchhair_check_09, watchhair_check_10, watchhair_check_11, watchhair_check_12, watchhair_check_13, watchhair_check_14, watchhair_check_15, watchhair_check_16, watchhair_check_17, watchhair_check_18, watchhair_check_19, watchhair_check_20, watchhair_check_21, watchhair_check_22, watchhair_check_23, watchhair_check_24, watchhair_check_25]]

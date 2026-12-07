@@ -27,7 +27,7 @@
       try {
         const ref = document.getElementById("cross-ref").value.trim();
         const out = await WH.get("/api/gate/snapshot?ref=" + encodeURIComponent(ref));
-        document.getElementById("cross-out").textContent = JSON.stringify(out, null, 2);
+        document.getElementById("cross-out").textContent = JSON.stringify(out.ledger || out, null, 2);
         WH.renderReadiness(document.getElementById("readiness-box"), out.readiness);
       } catch (ex) { WH.flash(ex, true); }
     };

@@ -33,6 +33,21 @@ def create_item(payload: dict[str, Any], actor: str) -> dict[str, Any]:
     if data.get("status") in (None, ""):
         raise ValueError("status不能为空")
     data["amp_deg"] = float(data["amp_deg"])
+    # 装校门闩：游丝选配须存在，且其号牌有正式入台痕（主行+拓印+指纹三表齐套）。
+    with connect() as conn:
+        link = conn.execute(
+            """
+            SELECT h.move_no
+            FROM hairspring_pick h
+            JOIN movement_in m ON m.move_no = h.move_no
+            JOIN case_engraving c ON c.move_no = h.move_no
+            JOIN movement_photo p ON p.move_no = h.move_no
+            WHERE h.hair_no=?
+            """,
+            (str(data.get("hair_no") or "").strip(),),
+        ).fetchone()
+    if link is None:
+        raise ValueError("装校拒绝：游丝选配不存在或其号牌无正式入台痕（拓印/指纹未齐）")
     data["created_at"] = now_iso()
     data["updated_at"] = now_iso()
     data["actor"] = actor or data.get("actor") or "system"
